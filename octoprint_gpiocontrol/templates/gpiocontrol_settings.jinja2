@@ -56,6 +56,13 @@
                     <input class="span5" type="number" min="1" max="100" step="1" title="Brightness used when switched on by default" data-bind="value: default_brightness"/>
                     <span class="add-on">%</span>
                 </div>
+                <div class="input-prepend span4">
+                    <span class="add-on span6" title="2.2 = steps look even to the eye, 1.0 = linear">Curve</span>
+                    <select class="btn-group span6" data-bind="value: gamma">
+                        <option value="2.2">Perceptual</option>
+                        <option value="1.0">Linear</option>
+                    </select>
+                </div>
                 </div>
             </div>
             <div class="span1">

@@ -14,6 +14,9 @@ OUTPUT_PWM = "pwm"
 
 DEFAULT_PWM_FREQUENCY = 500
 DEFAULT_BRIGHTNESS = 100
+# perceived brightness is roughly power^(1/2.2): with this curve the slider
+# positions look evenly spaced to the eye. 1.0 means linear (raw duty cycle).
+DEFAULT_GAMMA = 2.2
 
 
 def _clamp(value, low, high):
@@ -119,10 +122,20 @@ class GpioControlPlugin(
         return brightness if brightness > 0 else DEFAULT_BRIGHTNESS
 
     @staticmethod
+    def _gamma(configuration):
+        try:
+            gamma = float(configuration.get("gamma", DEFAULT_GAMMA))
+        except (TypeError, ValueError):
+            gamma = DEFAULT_GAMMA
+        return _clamp(gamma, 1.0, 4.0)
+
+    @staticmethod
     def _describe(configuration):
         description = "{},{}".format(configuration["active_mode"], configuration["default_state"])
         if GpioControlPlugin._output_type(configuration) == OUTPUT_PWM:
-            description += ",pwm@{}Hz".format(GpioControlPlugin._pwm_frequency(configuration))
+            description += ",pwm@{}Hz,gamma {}".format(
+                GpioControlPlugin._pwm_frequency(configuration), GpioControlPlugin._gamma(configuration)
+            )
         return description
 
     # ~~ output handling
@@ -141,8 +154,10 @@ class GpioControlPlugin(
             if pwm is None:
                 return
 
+            power = 100.0 * (brightness / 100.0) ** self._gamma(configuration)
+
             # an active low output is lit while the pin is low
-            duty_cycle = 100 - brightness if configuration["active_mode"] == "active_low" else brightness
+            duty_cycle = 100.0 - power if configuration["active_mode"] == "active_low" else power
             pwm.ChangeDutyCycle(duty_cycle)
 
             self._brightness[pin] = brightness

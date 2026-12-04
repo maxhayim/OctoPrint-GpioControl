@@ -17,6 +17,7 @@ $(function () {
             output_type: "onoff",
             pwm_frequency: 500,
             default_brightness: 100,
+            gamma: 2.2,
         };
 
         // configurations saved by older versions lack the PWM fields
@@ -72,6 +73,7 @@ $(function () {
                 output_type: "onoff",
                 pwm_frequency: 500,
                 default_brightness: 100,
+                gamma: 2.2,
             });
             self.updateIconPicker();
         };
