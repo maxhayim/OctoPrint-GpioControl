@@ -18,7 +18,7 @@ plugin_version = "1.0.8"
 
 # The plugin's description. Can be overwritten within OctoPrint's internal data via __plugin_description__ in the plugin
 # module
-plugin_description = """GPIO Control adds a sidebar with on/off buttons. You can add as many buttons as you want that will control each device connected to your Raspberry Pi."""
+plugin_description = """GPIO Control adds a sidebar with on/off buttons and brightness sliders for dimmable (PWM) outputs. You can add as many buttons as you want that will control each device connected to your Raspberry Pi."""
 
 # The plugin's author. Can be overwritten within OctoPrint's internal data via __plugin_author__ in the plugin module
 plugin_author = "Damian Wójcik"

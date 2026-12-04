@@ -13,22 +13,41 @@ $(function () {
         self.gpioButtons = ko.observableArray();
         self.gpioConfigurations = ko.observableArray();
 
+        var CONFIGURATION_DEFAULTS = {
+            output_type: "onoff",
+            pwm_frequency: 500,
+            default_brightness: 100,
+        };
+
+        // configurations saved by older versions lack the PWM fields
+        self.loadConfigurations = function () {
+            var configurations = self.settings.settings.plugins.gpiocontrol.gpio_configurations.slice(0);
+            configurations.forEach(function (configuration) {
+                Object.keys(CONFIGURATION_DEFAULTS).forEach(function (key) {
+                    if (configuration[key] === undefined) {
+                        configuration[key] = ko.observable(CONFIGURATION_DEFAULTS[key]);
+                    }
+                });
+            });
+            self.gpioConfigurations(configurations);
+        };
+
         self.canControl = ko.pureComputed(function () {
             return self.loginState.hasPermission(self.access.permissions.PLUGIN_GPIOCONTROL_CONTROL);
         });
 
         self.onBeforeBinding = function () {
-            self.gpioConfigurations(self.settings.settings.plugins.gpiocontrol.gpio_configurations.slice(0));
+            self.loadConfigurations();
             self.updateGpioButtons();
         };
 
         self.onSettingsShown = function () {
-            self.gpioConfigurations(self.settings.settings.plugins.gpiocontrol.gpio_configurations.slice(0));
+            self.loadConfigurations();
             self.updateIconPicker();
         };
 
         self.onSettingsHidden = function () {
-            self.gpioConfigurations(self.settings.settings.plugins.gpiocontrol.gpio_configurations.slice(0));
+            self.loadConfigurations();
             self.updateGpioButtons();
         };
 
@@ -44,7 +63,16 @@ $(function () {
                 };
 
         self.addGpioConfiguration = function () {
-            self.gpioConfigurations.push({pin: 0, icon: "fas fa-plug", name: "", active_mode: "active_high", default_state: "default_off"});
+            self.gpioConfigurations.push({
+                pin: 0,
+                icon: "fas fa-plug",
+                name: "",
+                active_mode: "active_high",
+                default_state: "default_off",
+                output_type: "onoff",
+                pwm_frequency: 500,
+                default_brightness: 100,
+            });
             self.updateIconPicker();
         };
 
@@ -67,6 +95,8 @@ $(function () {
                     icon: item.icon,
                     name: item.name,
                     current_state: "unknown",
+                    dimmable: false,
+                    brightness: ko.observable(0),
                 }
             }));
 
@@ -74,16 +104,33 @@ $(function () {
                 return;
             }
 
-            OctoPrint.simpleApiGet("gpiocontrol").then(function (states) {
+            OctoPrint.simpleApiGet("gpiocontrol", {data: {details: "true"}}).then(function (states) {
                 self.gpioButtons().forEach(function (item, index) {
+                    var details = states[index] || {};
+                    var dimmable = !!details.dimmable;
                     self.gpioButtons.replace(item, {
                         icon: item.icon,
                         name: item.name,
-                        current_state: states[index],
+                        current_state: details.state,
+                        dimmable: dimmable,
+                        brightness: ko.observable(dimmable ? (details.brightness || details.last_brightness || 0) : 0),
                     });
                 });
             });
-        }
+        };
+
+        self.setGpioBrightness = function (button) {
+            var brightness = parseInt(button.brightness(), 10);
+            if (isNaN(brightness)) {
+                return;
+            }
+            OctoPrint.simpleApiCommand("gpiocontrol", "setGpioBrightness", {
+                id: self.gpioButtons.indexOf(button),
+                brightness: brightness,
+            }).then(function () {
+                self.updateGpioButtons();
+            });
+        };
 
         self.turnGpioOn = function () {
             OctoPrint.simpleApiCommand("gpiocontrol", "turnGpioOn", {id: self.gpioButtons.indexOf(this)}).then(function () {

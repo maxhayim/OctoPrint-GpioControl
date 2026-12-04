@@ -8,5 +8,13 @@
             <button class="btn" data-toggle="dropdown" data-bind="click: $parent.turnGpioOn, attr : {'disabled' : current_state != 'off' || !$parent.canControl()}">ON</button>
             <button class="btn" data-toggle="dropdown" data-bind="click: $parent.turnGpioOff, attr : {'disabled' : current_state != 'on' || !$parent.canControl()}">OFF</button>
         </div>
+        <!-- ko if: dimmable -->
+        <div class="gpiocontrol-brightness-row row-fluid">
+            <input class="gpiocontrol-brightness-slider span9" type="range" min="0" max="100" step="5"
+                   title="Brightness"
+                   data-bind="value: brightness, valueUpdate: 'input', event: {change: $parent.setGpioBrightness}, enable: $parent.canControl()"/>
+            <span class="gpiocontrol-brightness-value span3"><span data-bind="text: brightness"></span>%</span>
+        </div>
+        <!-- /ko -->
     </div>
 </div>

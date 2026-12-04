@@ -3,13 +3,26 @@ from __future__ import absolute_import, print_function
 from octoprint.access import READONLY_GROUP, USER_GROUP
 from octoprint.access.permissions import Permissions
 
+import threading
+
 import octoprint.plugin
 import flask
 import RPi.GPIO as GPIO
 
+OUTPUT_ONOFF = "onoff"
+OUTPUT_PWM = "pwm"
+
+DEFAULT_PWM_FREQUENCY = 500
+DEFAULT_BRIGHTNESS = 100
+
+
+def _clamp(value, low, high):
+    return max(low, min(high, value))
+
 
 class GpioControlPlugin(
     octoprint.plugin.StartupPlugin,
+    octoprint.plugin.ShutdownPlugin,
     octoprint.plugin.TemplatePlugin,
     octoprint.plugin.AssetPlugin,
     octoprint.plugin.SettingsPlugin,
@@ -17,6 +30,15 @@ class GpioControlPlugin(
     octoprint.plugin.RestartNeedingPlugin,
 ):
     mode = None
+
+    def __init__(self):
+        # pin -> RPi.GPIO PWM object, for outputs configured as dimmable
+        self._pwm = {}
+        # pin -> current brightness 0..100 (0 = off)
+        self._brightness = {}
+        # pin -> last brightness above 0, restored by "ON"
+        self._last_brightness = {}
+        self._lock = threading.RLock()
 
     def get_additional_permissions(self):
         return [
@@ -30,7 +52,7 @@ class GpioControlPlugin(
             dict(
                 key="CONTROL",
                 name="Control GPIOs",
-                description="Allows to switch the configured GPIOs on and off",
+                description="Allows to switch the configured GPIOs on and off and to set their brightness",
                 roles=["control"],
                 permissions=["PLUGIN_GPIOCONTROL_STATUS"],
                 default_groups=[USER_GROUP],
@@ -73,88 +95,175 @@ class GpioControlPlugin(
     def get_settings_defaults(self):
         return dict(gpio_configurations=[])
 
+    # ~~ configuration helpers
+
+    @staticmethod
+    def _output_type(configuration):
+        return configuration.get("output_type") or OUTPUT_ONOFF
+
+    @staticmethod
+    def _pwm_frequency(configuration):
+        try:
+            frequency = float(configuration.get("pwm_frequency") or DEFAULT_PWM_FREQUENCY)
+        except (TypeError, ValueError):
+            frequency = DEFAULT_PWM_FREQUENCY
+        return frequency if frequency > 0 else DEFAULT_PWM_FREQUENCY
+
+    @staticmethod
+    def _default_brightness(configuration):
+        try:
+            brightness = int(configuration.get("default_brightness", DEFAULT_BRIGHTNESS))
+        except (TypeError, ValueError):
+            brightness = DEFAULT_BRIGHTNESS
+        brightness = _clamp(brightness, 0, 100)
+        return brightness if brightness > 0 else DEFAULT_BRIGHTNESS
+
+    @staticmethod
+    def _describe(configuration):
+        description = "{},{}".format(configuration["active_mode"], configuration["default_state"])
+        if GpioControlPlugin._output_type(configuration) == OUTPUT_PWM:
+            description += ",pwm@{}Hz".format(GpioControlPlugin._pwm_frequency(configuration))
+        return description
+
+    # ~~ output handling
+
+    def _write_digital(self, configuration, pin, on):
+        if configuration["active_mode"] == "active_low":
+            GPIO.output(pin, GPIO.LOW if on else GPIO.HIGH)
+        else:
+            GPIO.output(pin, GPIO.HIGH if on else GPIO.LOW)
+
+    def _set_brightness(self, configuration, pin, brightness):
+        brightness = _clamp(int(brightness), 0, 100)
+
+        with self._lock:
+            pwm = self._pwm.get(pin)
+            if pwm is None:
+                return
+
+            # an active low output is lit while the pin is low
+            duty_cycle = 100 - brightness if configuration["active_mode"] == "active_low" else brightness
+            pwm.ChangeDutyCycle(duty_cycle)
+
+            self._brightness[pin] = brightness
+            if brightness > 0:
+                self._last_brightness[pin] = brightness
+
+    def _setup_output(self, configuration, pin):
+        GPIO.setup(pin, GPIO.OUT)
+
+        default_on = configuration["default_state"] == "default_on"
+
+        if self._output_type(configuration) == OUTPUT_PWM:
+            with self._lock:
+                pwm = GPIO.PWM(pin, self._pwm_frequency(configuration))
+                idle_duty_cycle = 100 if configuration["active_mode"] == "active_low" else 0
+                pwm.start(idle_duty_cycle)
+                self._pwm[pin] = pwm
+                self._brightness[pin] = 0
+                self._last_brightness[pin] = self._default_brightness(configuration)
+
+            if default_on:
+                self._set_brightness(configuration, pin, self._default_brightness(configuration))
+        else:
+            self._write_digital(configuration, pin, default_on)
+
+    def _release_output(self, pin):
+        with self._lock:
+            pwm = self._pwm.pop(pin, None)
+            self._brightness.pop(pin, None)
+            self._last_brightness.pop(pin, None)
+
+        if pwm is not None:
+            try:
+                pwm.stop()
+            except Exception:
+                self._logger.exception("Could not stop PWM on GPIO{}".format(pin))
+
+    def _state(self, configuration, pin):
+        if pin < 0:
+            return ""
+
+        if self._output_type(configuration) == OUTPUT_PWM and pin in self._pwm:
+            return "on" if self._brightness.get(pin, 0) > 0 else "off"
+
+        if configuration["active_mode"] == "active_low":
+            return "off" if GPIO.input(pin) else "on"
+
+        return "on" if GPIO.input(pin) else "off"
+
+    def _details(self, configuration, pin):
+        details = dict(state=self._state(configuration, pin), dimmable=False)
+
+        if self._output_type(configuration) == OUTPUT_PWM and pin in self._pwm:
+            details.update(
+                dimmable=True,
+                brightness=self._brightness.get(pin, 0),
+                last_brightness=self._last_brightness.get(pin, DEFAULT_BRIGHTNESS),
+            )
+
+        return details
+
+    # ~~ lifecycle
+
     def on_settings_save(self, data):
         for configuration in self._settings.get(["gpio_configurations"]):
             self._logger.info(
-                "Cleaned GPIO{}: {},{} ({})".format(
-                    configuration["pin"],
-                    configuration["active_mode"],
-                    configuration["default_state"],
-                    configuration["name"],
-                )
+                "Cleaned GPIO{}: {} ({})".format(configuration["pin"], self._describe(configuration), configuration["name"])
             )
 
             pin = self.get_pin_number(int(configuration["pin"]))
 
             if pin > 0:
+                self._release_output(pin)
                 GPIO.cleanup(pin)
 
         octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
 
         for configuration in self._settings.get(["gpio_configurations"]):
             self._logger.info(
-                "Reconfigured GPIO{}: {},{} ({})".format(
-                    configuration["pin"],
-                    configuration["active_mode"],
-                    configuration["default_state"],
-                    configuration["name"],
-                )
+                "Reconfigured GPIO{}: {} ({})".format(configuration["pin"], self._describe(configuration), configuration["name"])
             )
 
             pin = self.get_pin_number(int(configuration["pin"]))
 
             if pin > 0:
-                GPIO.setup(pin, GPIO.OUT)
-
-                if configuration["active_mode"] == "active_low":
-                    if configuration["default_state"] == "default_on":
-                        GPIO.output(pin, GPIO.LOW)
-                    elif configuration["default_state"] == "default_off":
-                        GPIO.output(pin, GPIO.HIGH)
-                elif configuration["active_mode"] == "active_high":
-                    if configuration["default_state"] == "default_on":
-                        GPIO.output(pin, GPIO.HIGH)
-                    elif configuration["default_state"] == "default_off":
-                        GPIO.output(pin, GPIO.LOW)
+                self._setup_output(configuration, pin)
 
     def on_after_startup(self):
         for configuration in self._settings.get(["gpio_configurations"]):
             self._logger.info(
-                "Configured GPIO{}: {},{} ({})".format(
-                    configuration["pin"],
-                    configuration["active_mode"],
-                    configuration["default_state"],
-                    configuration["name"],
-                )
+                "Configured GPIO{}: {} ({})".format(configuration["pin"], self._describe(configuration), configuration["name"])
             )
 
             pin = self.get_pin_number(int(configuration["pin"]))
 
             if pin != -1:
-                GPIO.setup(pin, GPIO.OUT)
+                self._setup_output(configuration, pin)
 
-                if configuration["active_mode"] == "active_low":
-                    if configuration["default_state"] == "default_on":
-                        GPIO.output(pin, GPIO.LOW)
-                    elif configuration["default_state"] == "default_off":
-                        GPIO.output(pin, GPIO.HIGH)
-                elif configuration["active_mode"] == "active_high":
-                    if configuration["default_state"] == "default_on":
-                        GPIO.output(pin, GPIO.HIGH)
-                    elif configuration["default_state"] == "default_off":
-                        GPIO.output(pin, GPIO.LOW)
+    def on_shutdown(self):
+        for pin in list(self._pwm.keys()):
+            self._release_output(pin)
+
+    # ~~ API
 
     def is_api_protected(self):
         return True
 
     def get_api_commands(self):
-        return dict(turnGpioOn=["id"], turnGpioOff=["id"], getGpioState=["id"])
+        return dict(
+            turnGpioOn=["id"],
+            turnGpioOff=["id"],
+            getGpioState=["id"],
+            setGpioBrightness=["id", "brightness"],
+        )
 
     def on_api_command(self, command, data):
         permissions = {
             "getGpioState": Permissions.PLUGIN_GPIOCONTROL_STATUS,
             "turnGpioOn": Permissions.PLUGIN_GPIOCONTROL_CONTROL,
             "turnGpioOff": Permissions.PLUGIN_GPIOCONTROL_CONTROL,
+            "setGpioBrightness": Permissions.PLUGIN_GPIOCONTROL_CONTROL,
         }
 
         permission = permissions.get(command)
@@ -162,50 +271,64 @@ class GpioControlPlugin(
         if permission is None or not permission.can():
             flask.abort(403)
 
-        configuration = self._settings.get(["gpio_configurations"])[int(data["id"])]
+        configurations = self._settings.get(["gpio_configurations"])
+
+        try:
+            configuration = configurations[int(data["id"])]
+        except (ValueError, TypeError, IndexError):
+            flask.abort(400, description="Unknown GPIO id")
+
         pin = self.get_pin_number(int(configuration["pin"]))
+        dimmable = self._output_type(configuration) == OUTPUT_PWM and pin in self._pwm
 
         if command == "getGpioState":
-            if pin < 0:
-                return flask.jsonify("")
-            elif configuration["active_mode"] == "active_low":
-                return flask.jsonify("off" if GPIO.input(pin) else "on")
-            elif configuration["active_mode"] == "active_high":
-                return flask.jsonify("on" if GPIO.input(pin) else "off")
+            return flask.jsonify(self._state(configuration, pin))
         elif command == "turnGpioOn":
             if pin > 0:
                 self._logger.info("Turned on GPIO{}".format(configuration["pin"]))
 
-                if configuration["active_mode"] == "active_low":
-                    GPIO.output(pin, GPIO.LOW)
-                elif configuration["active_mode"] == "active_high":
-                    GPIO.output(pin, GPIO.HIGH)
+                if dimmable:
+                    self._set_brightness(
+                        configuration, pin, self._last_brightness.get(pin, self._default_brightness(configuration))
+                    )
+                else:
+                    self._write_digital(configuration, pin, True)
         elif command == "turnGpioOff":
             if pin > 0:
                 self._logger.info("Turned off GPIO{}".format(configuration["pin"]))
 
-                if configuration["active_mode"] == "active_low":
-                    GPIO.output(pin, GPIO.HIGH)
-                elif configuration["active_mode"] == "active_high":
-                    GPIO.output(pin, GPIO.LOW)
+                if dimmable:
+                    self._set_brightness(configuration, pin, 0)
+                else:
+                    self._write_digital(configuration, pin, False)
+        elif command == "setGpioBrightness":
+            if not dimmable:
+                flask.abort(400, description="GPIO is not configured as dimmable (PWM)")
+
+            try:
+                brightness = int(round(float(data["brightness"])))
+            except (TypeError, ValueError):
+                flask.abort(400, description="brightness must be a number between 0 and 100")
+
+            brightness = _clamp(brightness, 0, 100)
+            self._logger.info("Set GPIO{} brightness to {}%".format(configuration["pin"], brightness))
+            self._set_brightness(configuration, pin, brightness)
+
+            return flask.jsonify(self._details(configuration, pin))
 
     def on_api_get(self, request):
         if not Permissions.PLUGIN_GPIOCONTROL_STATUS.can():
             flask.abort(403)
 
-        states = []
+        configurations = self._settings.get(["gpio_configurations"])
+        pins = [self.get_pin_number(int(configuration["pin"])) for configuration in configurations]
 
-        for configuration in self._settings.get(["gpio_configurations"]):
-            pin = self.get_pin_number(int(configuration["pin"]))
+        # ?details=true returns objects with brightness information, the default
+        # stays a plain list of "on"/"off" strings for existing API clients
+        if request.values.get("details") in ("1", "true", "yes"):
+            return flask.jsonify([self._details(c, p) for c, p in zip(configurations, pins)])
 
-            if pin < 0:
-                states.append("")
-            elif configuration["active_mode"] == "active_low":
-                states.append("off" if GPIO.input(pin) else "on")
-            elif configuration["active_mode"] == "active_high":
-                states.append("on" if GPIO.input(pin) else "off")
-
-        return flask.jsonify(states)
+        return flask.jsonify([self._state(c, p) for c, p in zip(configurations, pins)])
 
     def get_update_information(self):
         return dict(
@@ -246,7 +369,7 @@ class GpioControlPlugin(
 
 
 __plugin_name__ = "GPIO Control"
-__plugin_pythoncompat__ = ">=2.7,<4"
+__plugin_pythoncompat__ = ">=3.7,<4"
 
 
 def __plugin_load__():

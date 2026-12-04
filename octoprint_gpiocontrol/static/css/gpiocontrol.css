@@ -14,3 +14,20 @@
 .gpiocontrol-settings-row {
     margin-bottom: 5px
 }
+
+.gpiocontrol-brightness-row {
+    margin-top: 4px;
+}
+
+.gpiocontrol-brightness-slider {
+    margin: 0;
+}
+
+.gpiocontrol-brightness-value {
+    text-align: right;
+    line-height: 20px;
+}
+
+.gpiocontrol-settings-pwm {
+    margin-top: 4px;
+}
