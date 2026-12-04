@@ -14,7 +14,7 @@ plugin_package = "octoprint_gpiocontrol"
 plugin_name = "OctoPrint-GpioControl"
 
 # The plugin's version. Can be overwritten within OctoPrint's internal data via __plugin_version__ in the plugin module
-plugin_version = "1.0.8"
+plugin_version = "1.1.0"
 
 # The plugin's description. Can be overwritten within OctoPrint's internal data via __plugin_description__ in the plugin
 # module
@@ -27,7 +27,7 @@ plugin_author = "Damian Wójcik"
 plugin_author_email = "mr.catgiggle@gmail.com"
 
 # The plugin's homepage URL. Can be overwritten within OctoPrint's internal data via __plugin_url__ in the plugin module
-plugin_url = "https://github.com/catgiggle/OctoPrint-GpioControl"
+plugin_url = "https://github.com/maxhayim/OctoPrint-GpioControl"
 
 # The plugin's license. Can be overwritten within OctoPrint's internal data via __plugin_license__ in the plugin module
 plugin_license = "AGPLv3"

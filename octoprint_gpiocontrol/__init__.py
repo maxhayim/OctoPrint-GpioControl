@@ -336,22 +336,10 @@ class GpioControlPlugin(
                 displayName="GPIO Control",
                 displayVersion=self._plugin_version,
                 type="github_release",
-                user="catgiggle",
+                user="maxhayim",
                 repo="OctoPrint-GpioControl",
                 current=self._plugin_version,
-                stable_branch=dict(
-                    name="Stable",
-                    branch="master",
-                    comittish=["master"],
-                ),
-                prerelease_branches=[
-                    dict(
-                        name="Prerelease",
-                        branch="development",
-                        comittish=["development", "master"],
-                    )
-                ],
-                pip="https://github.com/catgiggle/OctoPrint-GpioControl/archive/{target_version}.zip",
+                pip="https://github.com/maxhayim/OctoPrint-GpioControl/archive/{target_version}.zip",
             )
         )
 
