@@ -41,6 +41,8 @@ class GpioControlPlugin(
         self._brightness = {}
         # pin -> last brightness above 0, restored by "ON"
         self._last_brightness = {}
+        # pins that have been set up as outputs; reading any other pin raises
+        self._configured = set()
         self._lock = threading.RLock()
 
     def get_additional_permissions(self):
@@ -166,6 +168,7 @@ class GpioControlPlugin(
 
     def _setup_output(self, configuration, pin):
         GPIO.setup(pin, GPIO.OUT)
+        self._configured.add(pin)
 
         default_on = configuration["default_state"] == "default_on"
 
@@ -184,6 +187,8 @@ class GpioControlPlugin(
             self._write_digital(configuration, pin, default_on)
 
     def _release_output(self, pin):
+        self._configured.discard(pin)
+
         with self._lock:
             pwm = self._pwm.pop(pin, None)
             self._brightness.pop(pin, None)
@@ -198,6 +203,10 @@ class GpioControlPlugin(
     def _state(self, configuration, pin):
         if pin < 0:
             return ""
+
+        # requests can arrive before on_after_startup has set the pins up
+        if pin not in self._configured:
+            return "unknown"
 
         if self._output_type(configuration) == OUTPUT_PWM and pin in self._pwm:
             return "on" if self._brightness.get(pin, 0) > 0 else "off"
