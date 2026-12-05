@@ -31,3 +31,16 @@
 .gpiocontrol-settings-pwm {
     margin-top: 4px;
 }
+
+.gpiocontrol-settings-auto {
+    margin-top: 4px;
+}
+
+.gpiocontrol-settings-auto .checkbox {
+    padding-top: 5px;
+}
+
+.gpiocontrol-automation {
+    display: block;
+    margin-left: 24px;
+}

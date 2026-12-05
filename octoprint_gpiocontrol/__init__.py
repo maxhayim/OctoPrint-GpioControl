@@ -3,11 +3,14 @@ from __future__ import absolute_import, print_function
 from octoprint.access import READONLY_GROUP, USER_GROUP
 from octoprint.access.permissions import Permissions
 
+import datetime
 import threading
 
 import octoprint.plugin
 import flask
 import RPi.GPIO as GPIO
+from octoprint.events import Events
+from octoprint.util import RepeatedTimer
 
 OUTPUT_ONOFF = "onoff"
 OUTPUT_PWM = "pwm"
@@ -18,14 +21,42 @@ DEFAULT_BRIGHTNESS = 100
 # positions look evenly spaced to the eye. 1.0 means linear (raw duty cycle).
 DEFAULT_GAMMA = 2.2
 
+# how often the schedule is checked, in seconds
+AUTOMATION_INTERVAL = 30
+
+PRINT_ACTIVE_EVENTS = (Events.PRINT_STARTED, Events.PRINT_RESUMED, Events.PRINT_PAUSED)
+PRINT_ENDED_EVENTS = (Events.PRINT_DONE, Events.PRINT_FAILED, Events.PRINT_CANCELLED)
+
 
 def _clamp(value, low, high):
     return max(low, min(high, value))
 
 
+def _parse_time(value):
+    """Parses "HH:MM" into minutes after midnight, None when invalid."""
+    try:
+        hours, minutes = str(value).strip().split(":")[:2]
+        hours, minutes = int(hours), int(minutes)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if 0 <= hours <= 23 and 0 <= minutes <= 59:
+        return hours * 60 + minutes
+    return None
+
+
+def _in_window(now_minutes, on_minutes, off_minutes):
+    """True when now is inside [on, off). Windows may wrap past midnight."""
+    if on_minutes == off_minutes:
+        return False
+    if on_minutes < off_minutes:
+        return on_minutes <= now_minutes < off_minutes
+    return now_minutes >= on_minutes or now_minutes < off_minutes
+
+
 class GpioControlPlugin(
     octoprint.plugin.StartupPlugin,
     octoprint.plugin.ShutdownPlugin,
+    octoprint.plugin.EventHandlerPlugin,
     octoprint.plugin.TemplatePlugin,
     octoprint.plugin.AssetPlugin,
     octoprint.plugin.SettingsPlugin,
@@ -44,6 +75,11 @@ class GpioControlPlugin(
         # pins that have been set up as outputs; reading any other pin raises
         self._configured = set()
         self._lock = threading.RLock()
+        # pin -> last state the automation asked for; it only switches on changes,
+        # so a manual ON at night stays on until the next scheduled change
+        self._auto_desired = {}
+        self._printing = False
+        self._automation_timer = None
 
     def get_additional_permissions(self):
         return [
@@ -132,12 +168,33 @@ class GpioControlPlugin(
         return _clamp(gamma, 1.0, 4.0)
 
     @staticmethod
+    def _automation(configuration):
+        """Returns (on_minutes, off_minutes, on_while_printing), or None when the output is manual only."""
+        window = None
+        if configuration.get("schedule_enabled"):
+            on_minutes = _parse_time(configuration.get("schedule_on"))
+            off_minutes = _parse_time(configuration.get("schedule_off"))
+            if on_minutes is not None and off_minutes is not None:
+                window = (on_minutes, off_minutes)
+
+        on_while_printing = bool(configuration.get("on_while_printing"))
+
+        if window is None and not on_while_printing:
+            return None
+
+        return (window[0] if window else None, window[1] if window else None, on_while_printing)
+
+    @staticmethod
     def _describe(configuration):
         description = "{},{}".format(configuration["active_mode"], configuration["default_state"])
         if GpioControlPlugin._output_type(configuration) == OUTPUT_PWM:
             description += ",pwm@{}Hz,gamma {}".format(
                 GpioControlPlugin._pwm_frequency(configuration), GpioControlPlugin._gamma(configuration)
             )
+        if configuration.get("schedule_enabled"):
+            description += ",schedule {}-{}".format(configuration.get("schedule_on"), configuration.get("schedule_off"))
+        if configuration.get("on_while_printing"):
+            description += ",on while printing"
         return description
 
     # ~~ output handling
@@ -166,6 +223,18 @@ class GpioControlPlugin(
             if brightness > 0:
                 self._last_brightness[pin] = brightness
 
+    def _switch(self, configuration, pin, on):
+        with self._lock:
+            if self._output_type(configuration) == OUTPUT_PWM and pin in self._pwm:
+                if on:
+                    self._set_brightness(
+                        configuration, pin, self._last_brightness.get(pin, self._default_brightness(configuration))
+                    )
+                else:
+                    self._set_brightness(configuration, pin, 0)
+            else:
+                self._write_digital(configuration, pin, on)
+
     def _setup_output(self, configuration, pin):
         GPIO.setup(pin, GPIO.OUT)
         self._configured.add(pin)
@@ -188,6 +257,7 @@ class GpioControlPlugin(
 
     def _release_output(self, pin):
         self._configured.discard(pin)
+        self._auto_desired.pop(pin, None)
 
         with self._lock:
             pwm = self._pwm.pop(pin, None)
@@ -228,9 +298,79 @@ class GpioControlPlugin(
 
         return details
 
+    # ~~ automation
+
+    def _desired_state(self, automation, now):
+        on_minutes, off_minutes, on_while_printing = automation
+
+        if on_while_printing and self._printing:
+            return True
+
+        if on_minutes is None:
+            # printing-only automation: off whenever no print is running
+            return False
+
+        return _in_window(now.hour * 60 + now.minute, on_minutes, off_minutes)
+
+    def _evaluate_automation(self):
+        now = datetime.datetime.now()
+
+        with self._lock:
+            for configuration in self._settings.get(["gpio_configurations"]):
+                automation = self._automation(configuration)
+                if automation is None:
+                    continue
+
+                try:
+                    pin = self.get_pin_number(int(configuration["pin"]))
+                except (TypeError, ValueError):
+                    continue
+
+                if pin < 0 or pin not in self._configured:
+                    continue
+
+                desired = self._desired_state(automation, now)
+                if self._auto_desired.get(pin) == desired:
+                    continue
+
+                self._auto_desired[pin] = desired
+                self._logger.info(
+                    "Automation turned {} GPIO{} ({})".format("on" if desired else "off", configuration["pin"], configuration["name"])
+                )
+                try:
+                    self._switch(configuration, pin, desired)
+                except Exception:
+                    self._logger.exception("Automation could not switch GPIO{}".format(configuration["pin"]))
+                    continue
+
+                # let open browsers refresh the sidebar buttons
+                self._plugin_manager.send_plugin_message(self._identifier, dict(refresh=True))
+
+    def _start_automation(self):
+        if self._automation_timer is None:
+            self._automation_timer = RepeatedTimer(AUTOMATION_INTERVAL, self._evaluate_automation, daemon=True)
+            self._automation_timer.start()
+
+    def on_event(self, event, payload):
+        if event in PRINT_ACTIVE_EVENTS:
+            printing = True
+        elif event in PRINT_ENDED_EVENTS:
+            printing = False
+        else:
+            return
+
+        if printing != self._printing:
+            self._printing = printing
+            self._evaluate_automation()
+
     # ~~ lifecycle
 
     def on_settings_save(self, data):
+        with self._lock:
+            self._reconfigure(data)
+        self._evaluate_automation()
+
+    def _reconfigure(self, data):
         for configuration in self._settings.get(["gpio_configurations"]):
             self._logger.info(
                 "Cleaned GPIO{}: {} ({})".format(configuration["pin"], self._describe(configuration), configuration["name"])
@@ -265,7 +405,15 @@ class GpioControlPlugin(
             if pin != -1:
                 self._setup_output(configuration, pin)
 
+        self._printing = self._printer.is_printing() or self._printer.is_paused()
+        self._evaluate_automation()
+        self._start_automation()
+
     def on_shutdown(self):
+        if self._automation_timer is not None:
+            self._automation_timer.cancel()
+            self._automation_timer = None
+
         for pin in list(self._pwm.keys()):
             self._release_output(pin)
 
@@ -310,21 +458,11 @@ class GpioControlPlugin(
         elif command == "turnGpioOn":
             if pin > 0:
                 self._logger.info("Turned on GPIO{}".format(configuration["pin"]))
-
-                if dimmable:
-                    self._set_brightness(
-                        configuration, pin, self._last_brightness.get(pin, self._default_brightness(configuration))
-                    )
-                else:
-                    self._write_digital(configuration, pin, True)
+                self._switch(configuration, pin, True)
         elif command == "turnGpioOff":
             if pin > 0:
                 self._logger.info("Turned off GPIO{}".format(configuration["pin"]))
-
-                if dimmable:
-                    self._set_brightness(configuration, pin, 0)
-                else:
-                    self._write_digital(configuration, pin, False)
+                self._switch(configuration, pin, False)
         elif command == "setGpioBrightness":
             if not dimmable:
                 flask.abort(400, description="GPIO is not configured as dimmable (PWM)")

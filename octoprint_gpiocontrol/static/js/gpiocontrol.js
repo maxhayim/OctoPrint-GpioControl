@@ -18,6 +18,22 @@ $(function () {
             pwm_frequency: 500,
             default_brightness: 100,
             gamma: 2.2,
+            schedule_enabled: false,
+            schedule_on: "08:00",
+            schedule_off: "22:00",
+            on_while_printing: false,
+        };
+
+        // short summary for the sidebar, e.g. "08:00–22:00 · printing"
+        self.automationSummary = function (item) {
+            var parts = [];
+            if (item.schedule_enabled && item.schedule_on && item.schedule_off) {
+                parts.push(item.schedule_on + "\u2013" + item.schedule_off);
+            }
+            if (item.on_while_printing) {
+                parts.push("printing");
+            }
+            return parts.length ? "auto: " + parts.join(" \u00b7 ") : "";
         };
 
         // configurations saved by older versions lack the PWM fields
@@ -63,6 +79,12 @@ $(function () {
                     self.updateGpioButtons();
                 };
 
+        self.onDataUpdaterPluginMessage = function (plugin, data) {
+            if (plugin === "gpiocontrol" && data && data.refresh) {
+                self.updateGpioButtons();
+            }
+        };
+
         self.addGpioConfiguration = function () {
             self.gpioConfigurations.push({
                 pin: 0,
@@ -74,6 +96,10 @@ $(function () {
                 pwm_frequency: 500,
                 default_brightness: 100,
                 gamma: 2.2,
+                schedule_enabled: false,
+                schedule_on: "08:00",
+                schedule_off: "22:00",
+                on_while_printing: false,
             });
             self.updateIconPicker();
         };
@@ -96,6 +122,7 @@ $(function () {
                 return {
                     icon: item.icon,
                     name: item.name,
+                    automation: self.automationSummary(item),
                     current_state: "unknown",
                     dimmable: false,
                     brightness: ko.observable(0),
@@ -113,6 +140,7 @@ $(function () {
                     self.gpioButtons.replace(item, {
                         icon: item.icon,
                         name: item.name,
+                        automation: item.automation,
                         current_state: details.state,
                         dimmable: dimmable,
                         brightness: ko.observable(dimmable ? (details.brightness || details.last_brightness || 0) : 0),

@@ -65,6 +65,22 @@
                 </div>
                 </div>
             </div>
+            <div class="offset5 span6 gpiocontrol-settings-auto">
+                <label class="checkbox span3" title="Switch on and off at set times every day">
+                    <input type="checkbox" data-bind="checked: schedule_enabled"/> Schedule
+                </label>
+                <div class="input-prepend span4" data-bind="visible: ko.unwrap(schedule_enabled)">
+                    <span class="add-on span5">On at</span>
+                    <input class="span7" type="time" data-bind="value: schedule_on"/>
+                </div>
+                <div class="input-prepend span4" data-bind="visible: ko.unwrap(schedule_enabled)">
+                    <span class="add-on span5">Off at</span>
+                    <input class="span7" type="time" data-bind="value: schedule_off"/>
+                </div>
+                <label class="checkbox span4" title="Switch on when a print starts, back to the schedule when it ends">
+                    <input type="checkbox" data-bind="checked: on_while_printing"/> On while printing
+                </label>
+            </div>
             <div class="span1">
                 <a title="Remove GPIO Configuration" class="btn btn-danger" data-bind="click: $parent.removeGpioConfiguration">
                     <i class="icon-trash"></i>
