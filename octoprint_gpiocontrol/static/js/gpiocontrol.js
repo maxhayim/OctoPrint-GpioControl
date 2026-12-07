@@ -24,16 +24,16 @@ $(function () {
             on_while_printing: false,
         };
 
-        // short summary for the sidebar, e.g. "08:00–22:00 · printing"
+        // summary line for the sidebar, e.g. "Auto on 08:00–22:00 · while printing"
         self.automationSummary = function (item) {
             var parts = [];
             if (item.schedule_enabled && item.schedule_on && item.schedule_off) {
                 parts.push(item.schedule_on + "\u2013" + item.schedule_off);
             }
             if (item.on_while_printing) {
-                parts.push("printing");
+                parts.push("while printing");
             }
-            return parts.length ? "auto: " + parts.join(" \u00b7 ") : "";
+            return parts.length ? "Auto on " + parts.join(" \u00b7 ") : "";
         };
 
         // configurations saved by older versions lack the PWM fields

@@ -3,9 +3,6 @@
         <div class="gpiocontrol-button-label span7">
             <i data-bind="class: icon"></i>
             <span data-bind="text: name"></span>
-            <!-- ko if: automation -->
-            <small class="muted gpiocontrol-automation" title="Automatic switching" data-bind="text: automation"></small>
-            <!-- /ko -->
         </div>
         <div class="gpiocontrol-button-controls input-prepend input-append span5">
             <button class="btn" data-toggle="dropdown" data-bind="click: $parent.turnGpioOn, attr : {'disabled' : current_state != 'off' || !$parent.canControl()}">ON</button>
@@ -17,6 +14,11 @@
                    title="Brightness"
                    data-bind="value: brightness, valueUpdate: 'input', event: {change: $parent.setGpioBrightness}, enable: $parent.canControl()"/>
             <span class="gpiocontrol-brightness-value span3"><span data-bind="text: brightness"></span>%</span>
+        </div>
+        <!-- /ko -->
+        <!-- ko if: automation -->
+        <div class="gpiocontrol-automation row-fluid" title="Automatic switching">
+            <i class="fas fa-clock"></i> <span data-bind="text: automation"></span>
         </div>
         <!-- /ko -->
     </div>
